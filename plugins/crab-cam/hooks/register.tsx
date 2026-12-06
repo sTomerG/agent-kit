@@ -34,6 +34,10 @@ const ONE_LINE = 60
 // is still seen; a failure stays longer.
 const HOLD_MS = 1200
 const ERROR_HOLD_MS = 2500
+// How long after the permission check asks the crab waits before it shows the
+// dialog: auto mode puts the question to its classifier first, within a few
+// milliseconds, and no dialog opens for a call the classifier settles.
+const ASK_AFTER_MS = 250
 const MAX_HELD = 3
 // How long the last tool's scene stays once the tool is through before the
 // crab goes back to thinking: the model's pause between two calls is mostly
@@ -213,11 +217,11 @@ let demoStarted: number | undefined
 // Whether the demo opened the pane for its crew, and so closes it after.
 let isDemoPane = false
 let muse: Timer | undefined
-// The call of the main loop the permission check last put to the person or
-// to auto mode's classifier, by tool_use_id, until it returns.
-let checked: string | undefined
 // The call a dialog is open for, by tool_use_id, while one is.
 let asking: string | undefined
+// Shows the dialog a moment after the permission check asked, unless the
+// classifier took the question first or the call was let through.
+let askLater: Timer | undefined
 // The tasks the main loop left running in the background, each from the call
 // that started it until the notification that it is over.
 let lingering: readonly Lingering[] = []
@@ -653,13 +657,21 @@ function heardWorkflow($: EngineInterface, name: string): void {
 
 function stopTimers(): void {
   stopMusing()
+  stopAsking()
   rest?.cancel()
   rest = undefined
 }
 
+function stopAsking(): void {
+  askLater?.cancel()
+  askLater = undefined
+}
+
 // A dialog is open for the call: a question or a plan put to the person is
-// asking, any other tool's is permission. It stays until the person answers.
+// asking, any other tool's is permission. It stays until the call is let
+// through or returns.
 function ask($: EngineInterface, id: string, tool: string): void {
+  stopAsking()
   asking = id
 
   if (activityOf(tool) === 'asking' || tool === 'ExitPlanMode') {
@@ -1146,7 +1158,6 @@ export const register: Register = on => {
     isWorking = true
     isDesigning = false
     calls.clear()
-    checked = undefined
     asking = undefined
     flush()
     show($, 'thinking')
@@ -1323,10 +1334,6 @@ export const register: Register = on => {
       calls.delete(e.tool_use_id)
       const wasAsked = asking === e.tool_use_id
 
-      if (checked === e.tool_use_id) {
-        checked = undefined
-      }
-
       if (wasAsked) {
         asking = undefined
       }
@@ -1355,44 +1362,54 @@ export const register: Register = on => {
   })
 
   // The permission check puts a call to the person, or in auto mode to its
-  // classifier first. A subagent's call is not the main loop's.
+  // classifier first: a dialog opens only once the classifier is out of the
+  // way. A subagent's call is not the main loop's.
   on('tool.check', async ($, e, next) => {
     const result = await next(e)
     const id = e.tool_use_id
 
     if (result.decision === 'ask' && id !== undefined && calls.has(id)) {
-      checked = id
+      stopAsking()
+      askLater = $.clock.after(ASK_AFTER_MS, () => {
+        askLater = undefined
+
+        if (calls.has(id)) {
+          ask($, id, e.tool)
+        }
+      })
     }
 
     return result
   })
 
-  // Auto mode's classifier answers in the person's place: a call it settles
-  // opens no dialog.
+  // The classifier answers in the person's place; only when it gives no
+  // verdict is the person asked after all.
   on('tool.judge', async ($, e, next) => {
+    if (!calls.has(e.tool_use_id)) {
+      return next(e)
+    }
+
+    stopAsking()
     const result = await next(e)
 
-    if (result.decision !== 'ask' && checked === e.tool_use_id) {
-      checked = undefined
+    if (result.decision === 'ask' && calls.has(e.tool_use_id)) {
+      ask($, e.tool_use_id, e.tool)
     }
 
     return result
   })
 
-  // The session waits on the person while a dialog is open, and is busy again
-  // once they answered. A dialog with no call of the main loop put to the
-  // person, a subagent's, leaves the crab where it is.
-  on('session.state', ($, e, next) => {
-    const call = checked === undefined ? undefined : calls.get(checked)
+  // The call was let through: whoever was asked has answered, and the crab
+  // goes back to what the call does.
+  on('tool.run', ($, e, next) => {
+    const call = calls.get(e.tool_use_id)
 
-    if (e.status === 'waiting' && checked !== undefined && call !== undefined) {
-      ask($, checked, call.tool)
-    } else if (e.status !== 'waiting' && asking !== undefined) {
-      const answered = calls.get(asking)
-      asking = undefined
+    if (call !== undefined) {
+      stopAsking()
 
-      if (answered !== undefined && isWorking) {
-        show($, answered.activity, answered.detail)
+      if (asking === e.tool_use_id) {
+        asking = undefined
+        show($, call.activity, call.detail)
       }
     }
 
@@ -1468,7 +1485,6 @@ export const register: Register = on => {
     stopTimers()
     isWorking = false
     calls.clear()
-    checked = undefined
     asking = undefined
     // Nothing of the turn shows once it is over.
     flush()
@@ -1507,7 +1523,6 @@ export const register: Register = on => {
     isWorking = false
     isDesigning = false
     calls.clear()
-    checked = undefined
     asking = undefined
     // A new session's cost starts over, and the next start reads it afresh.
     turnFrom = undefined

@@ -502,7 +502,7 @@ test('a helper that outlives its turn keeps the crab at it until it is through',
 })
 
 // What the engine answers about a call the permission check puts to the
-// person, and the state of the session as it waits. The test's engine runs
+// person, and about the call once it is let through. The test's engine runs
 // the check inside the call and refuses one it would ask about, so the call
 // passes it, and the check the test raises after asks.
 function dialogs(on: On, judged: 'allow' | 'ask' = 'ask'): () => void {
@@ -517,7 +517,9 @@ function dialogs(on: On, judged: 'allow' | 'ask' = 'ask'): () => void {
   on('tool.call', { tool: 'AskUserQuestion' }, hang)
   on('tool.check', () => ({ decision: isCalled ? 'ask' : 'allow' }))
   on('tool.judge', () => ({ decision: judged }))
-  on('session.state', (_, e) => ({ status: e.status }))
+  // The engine's own run reaches the tool; the one the test raises after
+  // stands for the call let through.
+  on('tool.run', (_, e, next) => (isCalled ? { result: 'ok' } : next(e)))
 
   return () => finish()
 }
@@ -530,14 +532,29 @@ test('a dialog for a call of the main loop shows the permission scene until the 
   const command = $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'rm -rf build', description: 'Remove the build folder' })
   await clock.advance(1500)
   await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'c' })
-  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(true)
 
-  await $.session.state({ status: 'busy' })
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'c', command: 'rm -rf build', description: 'Remove the build folder' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
   expect(await says($, /Remove the build folder/)).toBe(true)
+
+  finish()
+  await command
+})
+
+test("the classifier's ask puts the call to the person after all", async ($, on) => {
+  const clock = session(on)
+  const finish = dialogs(on, 'ask')
+
+  await $.turn.start({ text: 'deploy it', turnId: 't1' })
+  const command = $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'make deploy' })
+  await clock.advance(1500)
+  await $.tool.check({ tool: 'Bash', input: { command: 'make deploy' }, tool_use_id: 'c' })
+  await $.tool.judge({ tool: 'Bash', input: { command: 'make deploy' }, tool_use_id: 'c' })
+  await clock.advance(1500)
+  expect(await says($, /waiting for your permission/)).toBe(true)
 
   finish()
   await command
@@ -551,7 +568,6 @@ test('a question put to the person shows Claude asking', async ($, on) => {
   const question = $.tool.call({ tool: 'AskUserQuestion', tool_use_id: 'q', questions: [] })
   await clock.advance(1500)
   await $.tool.check({ tool: 'AskUserQuestion', input: { questions: [] }, tool_use_id: 'q' })
-  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
   await clock.advance(1500)
   expect(await says($, /has a question for you/)).toBe(true)
 
@@ -559,7 +575,7 @@ test('a question put to the person shows Claude asking', async ($, on) => {
   await question
 })
 
-test("a call auto mode's classifier lets through opens no dialog, so a subagent's dialog after it is not the main loop's", async ($, on) => {
+test("a call auto mode's classifier lets through opens no dialog", async ($, on) => {
   const clock = session(on)
   const finish = dialogs(on, 'allow')
 
@@ -568,7 +584,6 @@ test("a call auto mode's classifier lets through opens no dialog, so a subagent'
   await clock.advance(1500)
   await $.tool.check({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
   await $.tool.judge({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
-  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
   expect(await says($, /make build/)).toBe(true)
@@ -585,7 +600,6 @@ test("a subagent's dialog leaves the crab where it is", async ($, on) => {
   await $.turn.start({ text: 'look into it', turnId: 't1' })
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/repo/a.ts' })
   await $.tool.check({ tool: 'WebFetch', input: { url: 'https://example.com' }, tool_use_id: 'w' })
-  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
 })
