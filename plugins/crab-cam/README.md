@@ -24,7 +24,7 @@ To get new versions, run `claude plugin update crab-cam@agent-kit`, or enable au
 | `/crab-cam` | Hide or show the crab |
 | `/crab-cam demo` | Play every scene, three seconds each, with a sample crew in the Crab crew pane near the end |
 | `/crab-cam meter` | Hide or show the shell meter |
-| `/crab-cam details` | Show or hide the meter's readings in figures beside the shell |
+| `/crab-cam details` | Show or hide the meter's readings in figures beside the shell, and what the session and the turn cost |
 | `/crab-cam commands` | Show commands as typed, or go back to the description of what they do |
 | `/crab-cam crew` | Open or close the Crab crew pane |
 
@@ -76,7 +76,17 @@ The meter comes in two forms, and `/crab-cam meter` hides it altogether:
 
 | Default | With details (`/crab-cam details`) |
 | :- | :- |
-| ![The meter filling up: the shell with the context window, the pearls with the rate limits](assets/demo-meter.svg) | ![The same meter with its readings in figures beside it](assets/demo-meter-details.svg) |
+| ![The meter filling up: the shell with the context window, the pearls with the rate limits](assets/demo-meter.svg) | ![The same meter with its readings in figures beside it, and the cost beside them](assets/demo-meter-details.svg) |
+
+### Cost
+
+With details on, a second table beside the readings shows the cost in US dollars, as `/cost` counts it:
+
+- **Session**: the whole session so far. A compaction does not reset it; `/clear` starts it again at zero.
+- **This turn**: the turn that runs now, growing with each response, subagents included. Between turns, the turn that ended last.
+- **at API prices**: on an account with rate-limit windows, a note that the figures are what the API would charge, not what your subscription costs.
+
+The figures are to the cent; a turn that cost less shows as `<$0.01`. They show from the first reading on. The cost of a subagent that runs on after its turn counts in that turn's figure.
 
 ## Crab crew pane
 

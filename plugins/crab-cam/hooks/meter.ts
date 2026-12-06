@@ -109,6 +109,32 @@ export function meterLines(meter: Meter): readonly { label: string; value: strin
   ].filter(line => line !== undefined)
 }
 
+// An amount in US dollars to the cent, and less than a cent as such rather
+// than as nothing.
+export function money(usd: number): string {
+  if (usd > 0 && usd < 0.01) {
+    return '<$0.01'
+  }
+
+  return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+// The cost in figures, for beside the readings: the session, the turn, and on
+// an account with rate-limit windows a note that the figures are what the
+// API would charge, not what the subscription costs. Nothing before the
+// first reading.
+export function costLines(meter: Meter): readonly { label: string; value: string }[] {
+  if (meter.session === null) {
+    return []
+  }
+
+  return [
+    { label: 'Session', value: money(meter.session) },
+    meter.turn === null ? undefined : { label: 'This turn', value: money(meter.turn) },
+    meter.fiveHour === null && meter.week === null ? undefined : { label: 'at API prices', value: '' },
+  ].filter(line => line !== undefined)
+}
+
 const units = (lit: number, total: number, on: string, off: string) => on.repeat(lit) + off.repeat(total - lit)
 
 // The terminal's meter: the ribs as a row of blocks, the pearls as dots.

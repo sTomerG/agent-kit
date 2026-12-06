@@ -16,7 +16,7 @@ import {
   whole,
 } from './activity'
 import { NO_CREW, amend, bandOf, finish, isWorking as isCrewWorking, join, leave, sampleCrew, step, workflowNameOf } from './crew'
-import { meterAlt, meterLines, meterRow, meterSvg, meterWidth } from './meter'
+import { costLines, meterAlt, meterLines, meterRow, meterSvg, meterWidth } from './meter'
 import { PANE, PANE_TITLE, crabRow, crewTree, groupKey, stepsKey } from './pane'
 import { BAND_CREW, CRAB_WIDTH, CREW_GLYPH, PROP_WIDTH, SCENE_HEIGHT, crabSvg, crewSvg, propSvg, resumed, sceneRows } from './scenes'
 
@@ -77,7 +77,13 @@ const scene = atom({ plugin: 'crab-cam', key: 'scene' } as const, { activity: 'i
 const HIDDEN = { plugin: 'crab-cam', key: 'isHidden' } as const
 const isHidden = atom(HIDDEN, false)
 const frame = atom({ plugin: 'crab-cam', key: 'frame' } as const, 0)
-const meter = atom({ plugin: 'crab-cam', key: 'meter' } as const, { context: null, fiveHour: null, week: null })
+const meter = atom({ plugin: 'crab-cam', key: 'meter' } as const, {
+  context: null,
+  fiveHour: null,
+  week: null,
+  session: null,
+  turn: null,
+} as Meter)
 const METERED = { plugin: 'crab-cam', key: 'isMetered' } as const
 const isMetered = atom(METERED, true)
 const DETAILED = { plugin: 'crab-cam', key: 'isDetailed' } as const
@@ -186,6 +192,10 @@ let briefedBefore = new Set<string>()
 // Whether the conversation is being compacted: the crab tidies up until it is
 // through, whatever comes and goes meanwhile.
 let isCompacting = false
+// What the session had cost in US dollars when this turn began: the turn has
+// cost what the session costs on top of it. Unknown until a turn starts in
+// this load of the mod.
+let turnFrom: number | undefined
 // Whether this turn has taken up design work, by a design skill or tool or
 // the start of an artifact: a page written after that is designed, not coded.
 let isDesigning = false
@@ -715,29 +725,56 @@ const toggled = (list: readonly string[], id: string): string[] =>
 type Measured = {
   context: { percent?: number }
   rateLimits: readonly { kind: string; percentUsed: number }[]
+  cost?: { usd: number }
 }
 
 // Takes a measurement of the session over into the meter, redrawing the band
-// only when a figure the shell shows has moved.
+// only when a figure the shell or its details show has moved. The turn's cost
+// is what the session gained since the turn began; with no start to go by,
+// as after a reload, it stays as it was.
 async function gauge($: EngineInterface, measured: Measured): Promise<void> {
   const used = (kind: string) => {
     const limit = measured.rateLimits.find(one => one.kind === kind)
 
     return limit === undefined ? null : Math.round(limit.percentUsed)
   }
-  const now: Meter = { context: measured.context.percent ?? null, fiveHour: used('five_hour'), week: used('seven_day') }
   const before = await read($, meter)
+  const session = measured.cost?.usd ?? null
+  const turn = session === null ? null : turnFrom === undefined ? before.turn : Math.max(0, session - turnFrom)
+  const now: Meter = {
+    context: measured.context.percent ?? null,
+    fiveHour: used('five_hour'),
+    week: used('seven_day'),
+    session,
+    turn,
+  }
 
-  if (before.context !== now.context || before.fiveHour !== now.fiveHour || before.week !== now.week) {
+  if ((Object.keys(now) as (keyof Meter)[]).some(key => before[key] !== now[key])) {
     await update($, meter, () => now)
   }
 }
 
-// The meter's readings spelled out as a small table: the labels dim in one
-// column, the figures bold in the next, so the figures line up.
-function readings(table: Elements['terminal'] | Elements['desktop'] | Elements['vscode'], gauged: Meter) {
+// Reads the session's figures afresh, as after a response: the cost grows
+// with each one, and session.measure comes only once the turn is over.
+function regauge($: EngineInterface): void {
+  void $.session
+    .usage()
+    .then(usage => gauge($, usage))
+    .catch(() => undefined)
+}
+
+// Readings spelled out as a small table: the labels dim in one column, the
+// figures bold in the next, so the figures line up. A line with no figure is
+// a note under the table.
+function readings(
+  table: Elements['terminal'] | Elements['desktop'] | Elements['vscode'],
+  lines: readonly { label: string; value: string }[],
+) {
   const { Box, Text } = table
-  const lines = meterLines(gauged)
+
+  if (lines.length === 0) {
+    return undefined
+  }
 
   return (
     <Box flexDirection="row" gap={2} flexShrink={0}>
@@ -748,7 +785,7 @@ function readings(table: Elements['terminal'] | Elements['desktop'] | Elements['
       </Box>
       <Box flexDirection="column" alignItems="flex-end" flexShrink={0}>
         {lines.map(line => (
-          <Text bold>{line.value}</Text>
+          <Text bold>{line.value === '' ? ' ' : line.value}</Text>
         ))}
       </Box>
     </Box>
@@ -823,7 +860,8 @@ function terminalTree(
           )}
         </Box>
       )}
-      {gauged !== undefined && detailed && readings(table, gauged)}
+      {gauged !== undefined && detailed && readings(table, meterLines(gauged))}
+      {gauged !== undefined && detailed && readings(table, costLines(gauged))}
     </Box>
   )
 }
@@ -874,7 +912,8 @@ function desktopTree(
         </Box>
       )}
       {gauged !== undefined && <Svg source={meterSvg(gauged)} alt={meterAlt(gauged)} width={meterWidth(gauged)} height={SCENE_HEIGHT} />}
-      {gauged !== undefined && detailed && readings(table, gauged)}
+      {gauged !== undefined && detailed && readings(table, meterLines(gauged))}
+      {gauged !== undefined && detailed && readings(table, costLines(gauged))}
     </Box>
   )
 }
@@ -1034,6 +1073,17 @@ export const register: Register = on => {
     flush()
     show($, 'thinking')
 
+    // The turn's cost counts from what the session has cost so far.
+    turnFrom = undefined
+    void $.session
+      .usage()
+      .then(usage => {
+        turnFrom = usage.cost?.usd
+
+        return gauge($, usage)
+      })
+      .catch(() => undefined)
+
     await startTicking($)
 
     return next(e)
@@ -1055,6 +1105,7 @@ export const register: Register = on => {
       void changeCrew($, before =>
         amend(before, helper, member => ({ ...member, model: usage?.model ?? e.model, tokens: tokens ?? member.tokens })),
       )
+      regauge($)
 
       return done
     }
@@ -1141,6 +1192,8 @@ export const register: Register = on => {
 
       yield chunk
     }
+
+    regauge($)
   })
 
   on('tool.call', async ($, e, next) => {
@@ -1353,6 +1406,9 @@ export const register: Register = on => {
     isDesigning = false
     calls.clear()
     asking = undefined
+    // A new session's cost starts over, and the next start reads it afresh.
+    turnFrom = undefined
+    void update($, meter, before => ({ ...before, session: null, turn: null })).catch(() => undefined)
     lingering = []
     helpers.clear()
     helperBeat?.cancel()
