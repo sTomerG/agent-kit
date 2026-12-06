@@ -451,17 +451,20 @@ export function lingeringOf(tool: string, args: Readonly<Record<string, unknown>
 // A notification that a task is still at it, or waits, does not end it.
 const UNDER_WAY = new Set(['running', 'pending', 'blocked'])
 
-// The background tasks a delivery of task notifications says are over, by id.
-// A notification with no task or no status in it (a plugin's note) ends none.
+// The background tasks a delivery of task notifications says are over: each by
+// its own id and by the call that started it, where the notification names it.
+// A notification with no task or no status in it ends none: a plugin's note,
+// or a monitor's event.
 export function endedTaskIds(text: string): string[] {
   const ended: string[] = []
 
   for (const [block] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
     const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(block)?.[1]
+    const call = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(block)?.[1]
     const status = /<status>\s*([^<\s]+)\s*<\/status>/.exec(block)?.[1]
 
     if (id !== undefined && status !== undefined && !UNDER_WAY.has(status)) {
-      ended.push(id)
+      ended.push(id, ...(call === undefined ? [] : [call]))
     }
   }
 

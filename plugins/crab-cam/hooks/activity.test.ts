@@ -241,6 +241,18 @@ test('a delivery of task notifications ends the tasks it says are over, and no o
     notification('<task-id>b3</task-id>\n<summary>no status</summary>'),
     notification('crab-cam: a note for the person.'),
   ].join('\n')
-  expect(endedTaskIds(text)).toEqual(['b1', 'b2'])
+  expect(endedTaskIds(text)).toEqual(['b1', 'toolu_1', 'b2'])
   expect(endedTaskIds('a prompt typed in the composer')).toEqual([])
+})
+
+test("a monitor's events end nothing, and its end does, as Claude Code sends them", () => {
+  const event =
+    '<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event: "probe ticks"</summary>\n<event>tick 1</event>\n</task-notification>'
+  const end =
+    '<task-notification>\n<task-id>m1</task-id>\n<tool-use-id>toolu_m</tool-use-id>\n<status>completed</status>\n<summary>Monitor "probe ticks" stream ended</summary>\n</task-notification>'
+  const workflow =
+    '<task-notification>\n<task-id>w1</task-id>\n<tool-use-id>toolu_w</tool-use-id>\n<status>completed</status>\n<summary>Dynamic workflow "probe" completed</summary>\n<result>"done"</result>\n</task-notification>'
+  expect(endedTaskIds(event)).toEqual([])
+  expect(endedTaskIds(end)).toEqual(['m1', 'toolu_m'])
+  expect(endedTaskIds(workflow)).toEqual(['w1', 'toolu_w'])
 })

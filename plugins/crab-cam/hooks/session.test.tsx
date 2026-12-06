@@ -515,7 +515,8 @@ function dialogs(on: On, judged: 'allow' | 'ask' = 'ask'): () => void {
     })
   on('tool.call', { tool: 'Bash' }, hang)
   on('tool.call', { tool: 'AskUserQuestion' }, hang)
-  on('tool.check', () => ({ decision: isCalled ? 'ask' : 'allow' }))
+  // A read needs no one's permission.
+  on('tool.check', (_, e) => ({ decision: isCalled && e.tool !== 'Read' ? 'ask' : 'allow' }))
   on('tool.judge', () => ({ decision: judged }))
   // The engine's own run reaches the tool; the one the test raises after
   // stands for the call let through.
@@ -602,4 +603,69 @@ test("a subagent's dialog leaves the crab where it is", async ($, on) => {
   await $.tool.check({ tool: 'WebFetch', input: { url: 'https://example.com' }, tool_use_id: 'w' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
+})
+
+test("a call let through beside another does not keep that one's dialog from showing", async ($, on) => {
+  const clock = session(on)
+  const finish = dialogs(on)
+  on('tool.call', { tool: 'Read' }, () => ({ result: 'ok' }))
+
+  await $.turn.start({ text: 'clean up', turnId: 't1' })
+  const command = $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'rm -rf build' })
+  await clock.advance(1500)
+  await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'c' })
+  // A read in the same response is let through while the dialog is due.
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/repo/a.ts' })
+  await clock.advance(1500)
+  expect(await says($, /waiting for your permission/)).toBe(true)
+
+  finish()
+  await command
+})
+
+test("a helper's background command keeps the crab waiting until the helper is resumed and through", async ($, on) => {
+  const clock = session(on)
+  on('tool.call', { tool: 'Agent' }, () => ({ result: 'started' }))
+  on('tool.call', { tool: 'Bash' }, () => BACKGROUND)
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'h1' }))
+  on('agent.list', () => ({ value: [] }))
+
+  await $.turn.start({ text: 'serve it', turnId: 't1' })
+  await spawn($, 'Start the server')
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'npm run dev', run_in_background: true, agentId: 'h1' })
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 'h1', reason: 'answer', agentId: 'h1' })
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(9000)
+  expect(await says($, /npm run dev/)).toBe(true)
+
+  // The command's end wakes the helper, not the main loop.
+  await spawn($, 'Start the server')
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 'h1', reason: 'answer', agentId: 'h1' })
+  await clock.advance(1500)
+  expect(await says($, /resting/)).toBe(true)
+})
+
+test("a helper's command that ends with the helper's answer keeps no one waiting", async ($, on) => {
+  const clock = session(on)
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { ...BACKGROUND.result, backgroundEndsWithFinalResponse: true } }))
+
+  await $.turn.start({ text: 'check it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'npm run dev', run_in_background: true, agentId: 'h1' })
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 'h1', reason: 'answer', agentId: 'h1' })
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(9000)
+  expect(await says($, /resting/)).toBe(true)
+})
+
+test('a notification that names only the call that started a task ends it', async ($, on) => {
+  const clock = session(on)
+  on('tool.call', { tool: 'Bash' }, () => BACKGROUND)
+
+  await $.turn.start({ text: 'build it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'make build', run_in_background: true })
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  // `taskEnds` names the call `c`; the task's own id here is another.
+  await taskEnds($, 'not-b1')
+  await clock.advance(9000)
+  expect(await says($, /resting/)).toBe(true)
 })
