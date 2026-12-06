@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 import { SAMPLE_TURN_MS, colourOf, elapsedOf, groupsOf, pillsOf, sampleCrew, sceneOfMember, sceneOf, titleOf } from '../hooks/crew'
-import { meterLines, meterSvg, meterWidth } from '../hooks/meter'
+import { costLines, meterLines, meterSvg, meterWidth } from '../hooks/meter'
 import { CRAB_WIDTH, PROP_WIDTH, SCENE_HEIGHT, crabSvg, propSvg } from '../hooks/scenes'
 
 const OUT = new URL('../assets', import.meta.url).pathname
@@ -32,6 +32,19 @@ const READINGS = [
   [77, 72, 55],
   [89, 90, 70],
   [98, 97, 88],
+] as const
+
+// The session's cost and the turn's in US dollars, step by step as the
+// readings above fill.
+const COSTS = [
+  [0.12, 0.12],
+  [0.58, 0.21],
+  [1.24, 0.33],
+  [2.05, 0.41],
+  [2.87, 0.29],
+  [3.74, 0.52],
+  [4.12, 0.38],
+  [5.03, 0.47],
 ] as const
 
 const HEIGHT = 128
@@ -97,21 +110,24 @@ function scenesDemo(): string {
 // readings spelled out beside it (`/crab-cam details`).
 function meterDemo(detailed: boolean): string {
   const steps = READINGS.map(([context, fiveHour, week], index) => {
-    const meter = { context, fiveHour, week }
+    const [session, turn] = COSTS[index]
+    const meter = { context, fiveHour, week, session, turn }
     const textX = PAD + meterWidth(meter) * SCALE + 28
-    const lines = meterLines(meter)
-      .map(
-        (line, row) =>
-          `<text x="${textX}" y="${44 + row * 26}" font-size="15" fill="${DIM}">${line.label}</text>` +
-          `<text x="${textX + 170}" y="${44 + row * 26}" font-size="15" font-weight="600" fill="${TEXT}" text-anchor="end">${line.value}</text>`,
-      )
-      .join('')
+    const table = (x: number, width: number, rows: readonly { label: string; value: string }[]) =>
+      rows
+        .map(
+          (line, row) =>
+            `<text x="${x}" y="${44 + row * 26}" font-size="15" fill="${DIM}">${line.label}</text>` +
+            `<text x="${x + width}" y="${44 + row * 26}" font-size="15" font-weight="600" fill="${TEXT}" text-anchor="end">${line.value}</text>`,
+        )
+        .join('')
+    const lines = table(textX, 170, meterLines(meter)) + table(textX + 200, 140, costLines(meter))
 
     return step(index, READINGS.length, 1.5, place(meterSvg(meter), PAD, meterWidth(meter) * SCALE) + (detailed ? lines : ''))
   })
 
   return detailed
-    ? band(444, 'crab-cam meter with details: the readings in figures beside the shell and the pearls', steps.join(''))
+    ? band(644, 'crab-cam meter with details: the readings in figures beside the shell and the pearls, and the cost beside them', steps.join(''))
     : band(246, 'crab-cam meter: the shell fills with the context window, the pearls with the rate limits', steps.join(''))
 }
 

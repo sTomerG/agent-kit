@@ -79,3 +79,77 @@ test('the demo animates the terminal between turns, and stops at rest after', as
   await clock.advance(600)
   expect([await shows(' z  '), await shows('  z '), await shows('   Z')]).toEqual(before)
 })
+
+test('details show what the session and the turn cost, the turn growing with each response', async ($, on) => {
+  let usd = 1
+  const figures = () => ({
+    startedAt: 0,
+    context: { tokens: 62000, window: 100000, percent: 62 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 57, resetsAt: '2026-10-04T12:00:00Z' }],
+    cost: { usd },
+  })
+  on('session.usage', () => ({ value: figures() }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.measure', () => ({ changed: [] }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('turn.step', async function* (_, e) {
+    usd += 0.38
+
+    return { turnId: e.turnId, index: e.index, answer: 'Hi.', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const shows = async (text: RegExp) => {
+    // The mod reads the figures without waiting on them.
+    for (let turn = 0; turn < 20; turn++) {
+      await Promise.resolve()
+    }
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const found = await ui.find({ type: 'Text', text })
+    await ui.unmount()
+
+    return found !== undefined
+  }
+
+  await $.command.run({
+    command: 'crab-cam',
+    args: 'details',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 120 },
+  })
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  expect(await shows(/^\$1\.00$/)).toBe(true)
+  expect(await shows(/^\$0\.00$/)).toBe(true)
+
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 1 })) {
+    // No chunks: the response only costs.
+  }
+  expect(await shows(/^\$1\.38$/)).toBe(true)
+  expect(await shows(/^\$0\.38$/)).toBe(true)
+  expect(await shows(/This turn/)).toBe(true)
+  expect(await shows(/at API prices/)).toBe(true)
+
+  await $.turn.complete({ answer: 'Hi.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.session.measure({ changed: ['cost'], ...figures() })
+  expect(await shows(/^\$0\.38$/)).toBe(true)
+})
+
+test('no cost shows before the first reading, nor the API note off a subscription', async ($, on) => {
+  on('session.measure', () => ({ changed: [] }))
+  await $.command.run({
+    command: 'crab-cam',
+    args: 'details',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 120 },
+  })
+  await $.session.measure({ changed: [], context: { tokens: 1000, window: 100000, percent: 1 }, rateLimits: [] })
+  const before = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await before.find({ type: 'Text', text: /Session/ })).toBeUndefined()
+  await before.unmount()
+
+  await $.session.measure({ changed: ['cost'], context: { tokens: 1000, window: 100000, percent: 1 }, rateLimits: [], cost: { usd: 0.004 } })
+  const after = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await after.find({ type: 'Text', text: /Session/ })).toBeDefined()
+  expect(await after.find({ type: 'Text', text: '<$0.01' })).toBeDefined()
+  expect(await after.find({ type: 'Text', text: /at API prices/ })).toBeUndefined()
+  await after.unmount()
+})

@@ -29,9 +29,18 @@ export type Activity =
 export type Scene = { activity: Activity; detail: string }
 
 // What the shell meter shows, each in whole percents used: the context
-// window's fill, and the five-hour and weekly rate-limit windows. `null` where
-// there is no reading: before the first response, or off a subscription.
-export type Meter = { context: number | null; fiveHour: number | null; week: number | null }
+// window's fill, and the five-hour and weekly rate-limit windows. Beside it,
+// with the details on, the cost in US dollars as /cost counts it: the session
+// so far, and the turn running now or, between turns, the last one. `null`
+// where there is no reading: before the first response, off a subscription,
+// or where the host keeps no cost ledger.
+export type Meter = {
+  context: number | null
+  fiveHour: number | null
+  week: number | null
+  session: number | null
+  turn: number | null
+}
 
 // A helper in the Crab crew pane: a subagent or one of a workflow's agents,
 // from its first event until the next round of helpers starts. Its group is
