@@ -1,7 +1,18 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Activity } from '../types'
-import { activityOf, activityOfStreaming, briefLine, helpersLine, isBrief, isHandback, opensDesign, sceneOfLingering } from './activity'
+import {
+  activityOf,
+  activityOfStreaming,
+  briefLine,
+  endedTaskIds,
+  helpersLine,
+  isBrief,
+  isHandback,
+  lingeringOf,
+  opensDesign,
+  sceneOfLingering,
+} from './activity'
 
 const COMMANDS: readonly (readonly [string, Activity])[] = [
   ['cat README.md', 'reading'],
@@ -194,4 +205,42 @@ test('the call a helper hands its answer back with is no work of its own', () =>
   expect(isHandback('SubagentHandback')).toBe(true)
   expect(isHandback('StructuredOutput')).toBe(true)
   expect(isHandback('Read')).toBe(false)
+})
+
+test('a call that leaves a task in the background names it by the id its end is told by', () => {
+  const shell = { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' }
+  expect(lingeringOf('Bash', { command: 'npm run dev', description: 'Start the server' }, shell)).toEqual({
+    id: 'b1',
+    type: 'shell',
+    description: 'Start the server',
+    command: 'npm run dev',
+  })
+  expect(lingeringOf('Bash', { command: 'ls' }, { stdout: 'a', stderr: '', interrupted: false })).toBe(undefined)
+  expect(lingeringOf('Monitor', { description: 'Watch the deploy', command: 'tail -f log' }, { taskId: 'm1', timeoutMs: 0 })).toEqual({
+    id: 'm1',
+    type: 'monitor',
+    description: 'Watch the deploy',
+    command: 'tail -f log',
+  })
+  expect(lingeringOf('Workflow', { scriptPath: '/s/review.js' }, { status: 'async_launched', taskId: 'w1', workflowName: 'review' })).toEqual({
+    id: 'w1',
+    type: 'workflow',
+    description: '',
+    name: 'review',
+  })
+  expect(lingeringOf('Agent', { prompt: 'x', run_in_background: true }, { status: 'async_launched', agentId: 'a1' })).toBe(undefined)
+  expect(lingeringOf('Read', { file_path: '/a' }, 'text')).toBe(undefined)
+})
+
+test('a delivery of task notifications ends the tasks it says are over, and no other', () => {
+  const notification = (body: string) => `<task-notification>\n${body}\n</task-notification>`
+  const text = [
+    notification('<task-id>b1</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>completed</status>'),
+    notification('<task-id>b2</task-id>\n<status>killed</status>'),
+    notification('<task-id>m1</task-id>\n<status>running</status>'),
+    notification('<task-id>b3</task-id>\n<summary>no status</summary>'),
+    notification('crab-cam: a note for the person.'),
+  ].join('\n')
+  expect(endedTaskIds(text)).toEqual(['b1', 'b2'])
+  expect(endedTaskIds('a prompt typed in the composer')).toEqual([])
 })

@@ -49,9 +49,8 @@ function session(on: On, listed: AgentInfo[] = []): { clock: MockClock; opens: s
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('session.surfaces', () => ({ value: ['desktop'] }))
-  on('classic.Stop', () => ({}))
-  on('classic.SubagentStart', () => ({}))
   on('agent.list', () => ({ value: listed }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
   on('ui.panes', () => ({
     value: [...open].map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })),
   }))
@@ -68,7 +67,15 @@ function session(on: On, listed: AgentInfo[] = []): { clock: MockClock; opens: s
     return { value: undefined }
   })
   on('tool.call', { tool: 'Read' }, () => ({ result: 'ok' }))
-  on('tool.call', { tool: 'Workflow' }, () => ({ result: 'started' }))
+  // A workflow runs in the background under a task of its own, by the name in
+  // its script's meta, which a saved script carries too.
+  on('tool.call', { tool: 'Workflow' }, (_, e) => {
+    const args = e as unknown as Readonly<Record<string, unknown>>
+    const name = /name: '([^']+)'/.exec(String(args.script ?? ''))?.[1] ?? /([^/]+)\.js$/.exec(String(args.scriptPath ?? ''))?.[1]
+    const result = { status: 'async_launched', taskId: `task-${e.tool_use_id}`, taskType: 'local_workflow' } as const
+
+    return { result: name === undefined ? result : { ...result, workflowName: name } }
+  })
   on('turn.step', async function* (_, e) {
     const usage = { ...USAGE, model: e.model }
 
@@ -96,6 +103,30 @@ async function spawn($: Engine, description: string, subagentType: string): Prom
     fork: false,
   })
 }
+
+// A workflow script's agent: it goes by its type and number unless the
+// script gave it a label.
+async function workflowAgent($: Engine, description = '', subagentType = 'Explore'): Promise<void> {
+  await $.agent.spawn({
+    tool_use_id: 'w',
+    prompt: 'x',
+    description,
+    subagentType,
+    provider: ENGINE,
+    parentModel: 'claude-opus-5-5',
+    background: true,
+    fork: false,
+    workflow: { runId: 'wf_1', agentIndex: 1 },
+  })
+}
+
+// The notification that a background task is over.
+const taskEnds = ($: Engine, taskId: string, status = 'completed') =>
+  $.prompt.submit({
+    text: `<task-notification>\n<task-id>${taskId}</task-id>\n<status>${status}</status>\n</task-notification>`,
+    origin: { kind: 'task-notification' },
+    wait: false,
+  })
 
 async function stepOf($: Engine, agentId: string, model: string): Promise<void> {
   for await (const _ of $.turn.step({ turnId: agentId, index: 0, model, messageCount: 1, agentId })) {
@@ -304,12 +335,16 @@ test("the band is drawn again on the crew's every tick, its drawings as far in a
 
 test("a workflow's agents share a group headed by its name, each by type and number", async ($, on) => {
   const { clock } = session(on)
+  let next = 'w1'
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: next }))
 
   await $.turn.start({ text: 'audit it', turnId: 't1' })
   const script = "export const meta = { name: 'review-changes', description: 'x' }"
   await $.tool.call({ tool: 'Workflow', tool_use_id: 'w', script })
-  await $.classic.SubagentStart({ agent_id: 'w1', agent_type: 'Explore' })
-  await $.classic.SubagentStart({ agent_id: 'w2', agent_type: 'Explore' })
+  next = 'w1'
+  await workflowAgent($)
+  next = 'w2'
+  await workflowAgent($)
   await clock.advance(0)
 
   const texts = await paneTexts($, 'terminal')
@@ -385,7 +420,7 @@ test('a helper whose end is never heard is through once the engine lists it so, 
   await clock.advance(0)
 
   listed[0] = { ...running('h1', 'Review the diff', 'Explore'), status: 'completed' }
-  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] })
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(0)
   expect(await paneTexts($)).toContain('Done')
 
@@ -407,8 +442,9 @@ test("a fork is no one's crew, and does not keep the last round's cards", async 
 
   await $.turn.start({ text: 'review it', turnId: 't1' })
   await spawn($, 'Review the diff', 'Explore')
-  // A fork: the engine does not list it, and it has no type.
-  await $.classic.SubagentStart({ agent_id: 'f1', agent_type: '' })
+  // A fork the engine starts by itself comes by its first call: the engine
+  // does not list it, and it has no type.
+  await $.tool.call({ tool: 'Read', tool_use_id: 'f', file_path: '/repo/a.ts', agentId: 'f1' })
   await clock.advance(0)
   await helperEnds($, 'h1')
   await clock.advance(0)
@@ -442,20 +478,20 @@ test('what a helper does after its end changes nothing of its card', async ($, o
 
 test("a workflow's agents that run one after another stay one round under its name", async ($, on) => {
   const { clock } = session(on)
+  let next = 'w1'
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: next }))
 
   await $.turn.start({ text: 'audit it', turnId: 't1' })
   const script = "export const meta = { name: 'review-changes', description: 'x' }"
   await $.tool.call({ tool: 'Workflow', tool_use_id: 'w', script })
-  await $.classic.SubagentStart({ agent_id: 'w1', agent_type: 'Explore' })
+  await workflowAgent($)
   await clock.advance(0)
   await helperEnds($, 'w1')
-  // The turn stops in between, with the workflow still running.
-  await $.classic.Stop({
-    stop_hook_active: false,
-    background_tasks: [{ id: 'b1', type: 'workflow', status: 'running', description: 'review', name: 'review-changes' }],
-  })
+  // The turn ends in between, with the workflow still running.
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(0)
-  await $.classic.SubagentStart({ agent_id: 'w2', agent_type: 'Explore' })
+  next = 'w2'
+  await workflowAgent($)
   await clock.advance(0)
 
   const texts = await paneTexts($, 'terminal')
@@ -513,7 +549,8 @@ test('a workflow run again under the same name starts a round of its own', async
   await $.tool.call({ tool: 'Workflow', tool_use_id: 'w', script })
   await spawn($, 'meter colours', 'Explore')
   await helperEnds($, 'w1')
-  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] })
+  await taskEnds($, 'task-w')
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(0)
 
   next = 'w2'
@@ -528,7 +565,7 @@ test('a workflow run again under the same name starts a round of its own', async
   expect(texts).toContain('1 of 1 running')
 })
 
-test('a workflow called by its saved script keeps its round, and takes its name from the stop', async ($, on) => {
+test('a workflow called by its saved script keeps its round, and takes its name from what the call returned', async ($, on) => {
   const { clock } = session(on)
   let next = 'w0'
   on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: next }))
@@ -539,7 +576,8 @@ test('a workflow called by its saved script keeps its round, and takes its name 
   await $.tool.call({ tool: 'Workflow', tool_use_id: 'w', script })
   await spawn($, 'state keys', 'Explore')
   await helperEnds($, 'w0')
-  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] })
+  await taskEnds($, 'task-w')
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(0)
 
   next = 'w1'
@@ -550,10 +588,8 @@ test('a workflow called by its saved script keeps its round, and takes its name 
   expect(await paneTexts($)).not.toContain('state keys')
 
   await helperEnds($, 'w1')
-  await $.classic.Stop({
-    stop_hook_active: false,
-    background_tasks: [{ id: 'b1', type: 'workflow', status: 'running', description: 'crew-check', name: 'crew-check' }],
-  })
+  // The turn ends in between, with the workflow still running.
+  await $.turn.complete({ answer: 'Started.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' })
   next = 'w2'
   await spawn($, 'demo assets', 'Explore')
   await clock.advance(0)

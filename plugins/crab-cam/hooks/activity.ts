@@ -402,8 +402,71 @@ export function helpersLine(helpers: readonly Helper[]): string {
 }
 
 // A task still running in the background once the turn is over; a workflow
-// goes by its name.
-export type Lingering = { type: string; description: string; command?: string; name?: string }
+// goes by its name. The id is the one its end is told by.
+export type Lingering = { id?: string; type: string; description: string; command?: string; name?: string }
+
+function textOf(record: Readonly<Record<string, unknown>>, key: string): string | undefined {
+  const value = record[key]
+
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+// The task a call of the main loop left running in the background, by what it
+// returned: a command sent there, by Claude or by the person, a monitor or a
+// workflow. A subagent's is a helper of the crew, told apart elsewhere.
+export function lingeringOf(tool: string, args: Readonly<Record<string, unknown>>, result: unknown): Lingering | undefined {
+  if (typeof result !== 'object' || result === null) {
+    return undefined
+  }
+
+  const returned = result as Readonly<Record<string, unknown>>
+  const description = textOf(args, 'description') ?? ''
+  const command = textOf(args, 'command')
+
+  if (tool === 'Bash') {
+    const id = textOf(returned, 'backgroundTaskId')
+
+    return id === undefined ? undefined : { id, type: 'shell', description, ...(command === undefined ? {} : { command }) }
+  }
+
+  const id = textOf(returned, 'taskId')
+
+  if (id === undefined) {
+    return undefined
+  }
+
+  if (tool === 'Monitor') {
+    return { id, type: 'monitor', description, ...(command === undefined ? {} : { command }) }
+  }
+
+  if (tool === 'Workflow') {
+    const name = textOf(returned, 'workflowName')
+
+    return { id, type: 'workflow', description: description || (textOf(args, 'title') ?? ''), ...(name === undefined ? {} : { name }) }
+  }
+
+  return undefined
+}
+
+// A notification that a task is still at it, or waits, does not end it.
+const UNDER_WAY = new Set(['running', 'pending', 'blocked'])
+
+// The background tasks a delivery of task notifications says are over, by id.
+// A notification with no task or no status in it (a plugin's note) ends none.
+export function endedTaskIds(text: string): string[] {
+  const ended: string[] = []
+
+  for (const [block] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
+    const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(block)?.[1]
+    const status = /<status>\s*([^<\s]+)\s*<\/status>/.exec(block)?.[1]
+
+    if (id !== undefined && status !== undefined && !UNDER_WAY.has(status)) {
+      ended.push(id)
+    }
+  }
+
+  return ended
+}
 
 // A subscription that stays open for as long as the session does, such as the
 // live updates of a published artifact. Nothing is in progress, so it must not
