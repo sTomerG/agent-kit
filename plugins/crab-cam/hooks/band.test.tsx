@@ -153,3 +153,13 @@ test('no cost shows before the first reading, nor the API note off a subscriptio
   expect(await after.find({ type: 'Text', text: /at API prices/ })).toBeUndefined()
   await after.unmount()
 })
+
+test('on the desktop the label and a long detail stay on one row each, so the band keeps its height', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: 'ok' }))
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'ls', description: 'x'.repeat(200) })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  expect((await ui.find({ type: 'Text', text: /^x+…$/ }))?.props.wrap).toBe('truncate-end')
+  expect((await ui.find({ type: 'Text', text: /Claude is/ }))?.props.wrap).toBe('truncate-end')
+  await ui.unmount()
+})
