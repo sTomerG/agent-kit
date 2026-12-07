@@ -13,7 +13,7 @@ claude plugin marketplace add sTomerG/agent-kit
 claude plugin install crab-cam@agent-kit
 ```
 
-Requires Claude Code v2.1.287 or later; tested with v2.1.288.
+Requires Claude Code v2.1.314 or later; tested with v2.1.314, v2.1.319, v2.1.323, v2.1.332, v2.1.335 and v2.1.337.
 
 To get new versions, run `claude plugin update crab-cam@agent-kit`, or enable auto-update for the marketplace under `/plugin` → Marketplaces.
 

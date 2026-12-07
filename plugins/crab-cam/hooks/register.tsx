@@ -35,8 +35,9 @@ const ONE_LINE = 60
 const HOLD_MS = 1200
 const ERROR_HOLD_MS = 2500
 // How long after the permission check asks the crab waits before it shows the
-// dialog: auto mode puts the question to its classifier first, within a few
-// milliseconds, and no dialog opens for a call the classifier settles.
+// dialog: auto mode puts the question to its classifier first, and no dialog
+// opens for a call the classifier settles. The classifier can take longer
+// than this; its verdict then takes the permission scene away again.
 const ASK_AFTER_MS = 250
 const MAX_HELD = 3
 // How long the last tool's scene stays once the tool is through before the
@@ -678,8 +679,7 @@ function stopAsking(id: string): void {
 }
 
 // A dialog is open for the call: a question or a plan put to the person is
-// asking, any other tool's is permission. It stays until the call is let
-// through or returns.
+// asking, any other tool's is permission. It stays until the call returns.
 function ask($: EngineInterface, id: string, tool: string): void {
   stopAsking(id)
   asking = id
@@ -1429,37 +1429,38 @@ export const register: Register = on => {
   })
 
   // The classifier answers in the person's place; only when it gives no
-  // verdict is the person asked after all.
-  on('tool.judge', async ($, e, next) => {
+  // verdict is the person asked after all. A build before `tool.judge`
+  // refuses a module that names it, so a glob hears it: on such a build
+  // `next.event` is never `tool.judge` and the glob only passes calls on.
+  // No glob hears `tool.run`, so when the person answers, the crab stays on
+  // the permission scene until the call returns.
+  on('tool.*', async ($, e, next) => {
+    if (next.event !== 'tool.judge' || !next.is('tool.judge', e)) {
+      return next(e)
+    }
+
     if (!calls.has(e.tool_use_id)) {
       return next(e)
     }
 
     stopAsking(e.tool_use_id)
     const result = await next(e)
+    const call = calls.get(e.tool_use_id)
 
-    if (result.decision === 'ask' && calls.has(e.tool_use_id)) {
+    if (call === undefined) {
+      return result
+    }
+
+    if (result.decision === 'ask') {
       ask($, e.tool_use_id, e.tool)
+    } else if (asking === e.tool_use_id) {
+      // The classifier took longer than the crab waits, and settled the
+      // call without a dialog: the crab goes back to what the call does.
+      asking = undefined
+      show($, call.activity, call.detail)
     }
 
     return result
-  })
-
-  // The call was let through: whoever was asked has answered, and the crab
-  // goes back to what the call does.
-  on('tool.run', ($, e, next) => {
-    const call = calls.get(e.tool_use_id)
-
-    if (call !== undefined) {
-      stopAsking(e.tool_use_id)
-
-      if (asking === e.tool_use_id) {
-        asking = undefined
-        show($, call.activity, call.detail)
-      }
-    }
-
-    return next(e)
   })
 
   on('session.compact', async ($, e, next) => {

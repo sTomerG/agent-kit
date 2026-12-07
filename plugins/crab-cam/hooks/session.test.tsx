@@ -502,9 +502,9 @@ test('a helper that outlives its turn keeps the crab at it until it is through',
 })
 
 // What the engine answers about a call the permission check puts to the
-// person, and about the call once it is let through. The test's engine runs
-// the check inside the call and refuses one it would ask about, so the call
-// passes it, and the check the test raises after asks.
+// person. The test's engine runs the check inside the call and refuses one
+// it would ask about, so the call passes it, and the check the test raises
+// after asks.
 function dialogs(on: On, judged: 'allow' | 'ask' = 'ask'): () => void {
   let finish = (): void => undefined
   let isCalled = false
@@ -518,14 +518,11 @@ function dialogs(on: On, judged: 'allow' | 'ask' = 'ask'): () => void {
   // A read needs no one's permission.
   on('tool.check', (_, e) => ({ decision: isCalled && e.tool !== 'Read' ? 'ask' : 'allow' }))
   on('tool.judge', () => ({ decision: judged }))
-  // The engine's own run reaches the tool; the one the test raises after
-  // stands for the call let through.
-  on('tool.run', (_, e, next) => (isCalled ? { result: 'ok' } : next(e)))
 
   return () => finish()
 }
 
-test('a dialog for a call of the main loop shows the permission scene until the person answers', async ($, on) => {
+test('a dialog for a call of the main loop shows the permission scene until the call returns', async ($, on) => {
   const clock = session(on)
   const finish = dialogs(on)
 
@@ -536,13 +533,11 @@ test('a dialog for a call of the main loop shows the permission scene until the 
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(true)
 
-  await $.tool.run({ tool: 'Bash', tool_use_id: 'c', command: 'rm -rf build', description: 'Remove the build folder' })
+  finish()
+  await command
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
   expect(await says($, /Remove the build folder/)).toBe(true)
-
-  finish()
-  await command
 })
 
 test("the classifier's ask puts the call to the person after all", async ($, on) => {
@@ -584,6 +579,26 @@ test("a call auto mode's classifier lets through opens no dialog", async ($, on)
   const command = $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'make build' })
   await clock.advance(1500)
   await $.tool.check({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
+  await $.tool.judge({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
+  await clock.advance(1500)
+  expect(await says($, /waiting for your permission/)).toBe(false)
+  expect(await says($, /make build/)).toBe(true)
+
+  finish()
+  await command
+})
+
+test("a slow classifier's allow takes the permission scene away", async ($, on) => {
+  const clock = session(on)
+  const finish = dialogs(on, 'allow')
+
+  await $.turn.start({ text: 'build it', turnId: 't1' })
+  const command = $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'make build' })
+  await clock.advance(1500)
+  await $.tool.check({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
+  await clock.advance(1500)
+  expect(await says($, /waiting for your permission/)).toBe(true)
+
   await $.tool.judge({ tool: 'Bash', input: { command: 'make build' }, tool_use_id: 'c' })
   await clock.advance(1500)
   expect(await says($, /waiting for your permission/)).toBe(false)
