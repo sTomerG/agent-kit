@@ -202,12 +202,15 @@ export function elapsed(ms: number): string {
 export const elapsedOf = (member: CrewMember, now: number): string =>
   elapsed((member.endedAt ?? Math.max(now, member.startedAt)) - member.startedAt)
 
-export function tokensText(tokens: number): string {
-  if (tokens < 1000) return `${tokens} tokens`
-  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k tokens`
+// A count of tokens in short: `850`, `3.8k`, `84.3k`, `1.2M`.
+export function tokenCount(tokens: number): string {
+  if (tokens < 1000) return `${tokens}`
+  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
 
-  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M tokens`
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
 }
+
+export const tokensText = (tokens: number): string => `${tokenCount(tokens)} tokens`
 
 // A model as people name it: `claude-haiku-5-5` is Haiku 5.5, and a date or
 // a context size after the version is left off. An id of another shape stays

@@ -28,14 +28,21 @@ export type Activity =
 
 export type Scene = { activity: Activity; detail: string }
 
+// How the readings show the context: as a percent (`42%`), in tokens (`84k`),
+// or both with the size of the window (`84k / 200k · 42%`).
+export type ContextFormat = 'percent' | 'tokens' | 'both'
+
 // What the shell meter shows, each in whole percents used: the context
-// window's fill, and the five-hour and weekly rate-limit windows. Beside it,
-// with the details on, the cost in US dollars as /cost counts it: the session
+// window's fill, and the five-hour and weekly rate-limit windows. With it, the
+// context in tokens: what the last response was answered over, and the size
+// of the window. Then the cost in US dollars as /cost counts it: the session
 // so far, and the turn running now or, between turns, the last one. `null`
 // where there is no reading: before the first response, off a subscription,
-// or where the host keeps no cost ledger.
+// on a build that does not give it, or where the host keeps no cost ledger.
 export type Meter = {
   context: number | null
+  tokens: number | null
+  window: number | null
   fiveHour: number | null
   week: number | null
   session: number | null
@@ -91,6 +98,8 @@ declare module 'claude-code' {
       meter: Meter
       isMetered: boolean
       isDetailed: boolean
+      isCosted: boolean
+      contextFormat: ContextFormat
       isRaw: boolean
       crew: Crew
       // The demo's sample crew, drawn instead of the real one while it plays.

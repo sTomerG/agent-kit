@@ -5,7 +5,7 @@ import type { On } from 'claude-code'
 const BAND = {
   plugin: 'crab-cam',
   component: 'AbovePrompt',
-  props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 120, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 120, scroll: { offset: 0, bodyRows: 8 }, view: {} },
   surface: 'desktop',
 } as const
 const START = { cwd: '/work', surface: 'desktop', isInteractive: true } as const
@@ -59,21 +59,84 @@ test('each switch /crab-cam sets is kept for the next session', async ($, on) =>
   const kept = store(on)
 
   await crabCam($, 'details')
+  await crabCam($, 'cost')
+  await crabCam($, 'context tokens')
   await crabCam($, 'commands')
   await crabCam($, 'meter')
   await crabCam($, '')
-  expect(kept).toEqual({ isDetailed: true, isMetered: false, isRaw: true, isHidden: true })
+  expect(kept).toEqual({ isDetailed: true, isCosted: true, contextFormat: 'tokens', isRaw: true, isHidden: true, isMetered: false })
 
   await crabCam($, 'details')
   expect(kept.isDetailed).toBe(false)
 })
 
-test('details turn the meter on, and both are kept', async ($, on) => {
-  const kept = store(on)
+// Whether the band draws the shell, which only the drawing names in words.
+async function drawsShell($: Engine): Promise<boolean> {
+  const ui = await $.ui.mount(BAND)
+  const drawings = await ui.findAll({ type: 'Svg' })
+  await ui.unmount()
+
+  return drawings.some(drawing => String(drawing.props.alt).startsWith('Context'))
+}
+
+test('the shell, the readings and the cost each have a switch of their own', async ($, on) => {
+  store(on)
+  await measure($)
+  await $.session.measure({
+    changed: ['cost'],
+    context: { tokens: 62000, window: 100000, percent: 62 },
+    rateLimits: [],
+    cost: { usd: 2.5 },
+  })
 
   await crabCam($, 'meter')
   await crabCam($, 'details')
-  expect(kept).toEqual({ isMetered: true, isDetailed: true })
+  expect(await drawsShell($)).toBe(false)
+  expect(await says($, /Context window/)).toBe(true)
+  expect(await says($, /Session/)).toBe(false)
+
+  await crabCam($, 'details')
+  await crabCam($, 'cost')
+  expect(await says($, /Context window/)).toBe(false)
+  expect(await says($, /^\$2\.50$/)).toBe(true)
+
+  await crabCam($, 'cost')
+  expect(await says($, /Session/)).toBe(false)
+  await crabCam($, 'meter')
+  expect(await drawsShell($)).toBe(true)
+})
+
+test('the readings show the context in the format chosen', async ($, on) => {
+  const kept = store(on)
+  await crabCam($, 'details')
+  await measure($)
+  expect(await says($, /^62%$/)).toBe(true)
+
+  await crabCam($, 'context tokens')
+  expect(await says($, /^62k$/)).toBe(true)
+  await crabCam($, 'context both')
+  expect(await says($, /^62k \/ 100k · 62%$/)).toBe(true)
+  expect(kept.contextFormat).toBe('both')
+
+  // A word it does not know changes nothing, and hides no crab.
+  await crabCam($, 'context huge')
+  expect(await says($, /^62k \/ 100k · 62%$/)).toBe(true)
+  expect(await says($, /Claude is resting/)).toBe(true)
+})
+
+test('a person who kept the details on keeps seeing the cost', async ($, on) => {
+  store(on, { isDetailed: true })
+  await $.session.start(START)
+  await $.session.measure({ changed: ['cost'], context: { tokens: 1000, window: 100000, percent: 1 }, rateLimits: [], cost: { usd: 1 } })
+  expect(await says($, /Session/)).toBe(true)
+})
+
+test('the cost a person turned off stays off, with the details on', async ($, on) => {
+  store(on, { isDetailed: true, isCosted: false, contextFormat: 'huge' })
+  await $.session.start(START)
+  await $.session.measure({ changed: ['cost'], context: { tokens: 1000, window: 100000, percent: 1 }, rateLimits: [], cost: { usd: 1 } })
+  expect(await says($, /Session/)).toBe(false)
+  expect(await says($, /^1%$/)).toBe(true)
 })
 
 test('a new session starts with the switches an earlier session kept', async ($, on) => {
