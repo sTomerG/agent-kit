@@ -62,6 +62,8 @@ The scene follows the tool Claude calls. A shell command is read for what it doe
 
 The crab stays on "Claude is running a crew" until its subagents return. What each of them is doing shows in the [Crab crew pane](#crab-crew-pane).
 
+Where an organization manages Claude Code (a managed settings file on the computer, or a Team or Enterprise plan), the built-in security plugin `cc-plugin-sec-default` keeps the plugins you install out of some events: every classic hook event and the compaction. crab-cam reads the same facts from other events, except the start of a compaction. On such a computer the crab does not tidy up while the conversation is compacted, and Claude Code notes that crab-cam's `session.compact` hook was skipped.
+
 ## Meter
 
 The shell fills as things are used:

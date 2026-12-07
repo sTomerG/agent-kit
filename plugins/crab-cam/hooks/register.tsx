@@ -7,10 +7,12 @@ import {
   activityOf,
   activityOfStreaming,
   briefLine,
+  endedTaskIds,
   helpersLine,
   isBrief,
   isHandback,
   isToldByArgs,
+  lingeringOf,
   opensDesign,
   sceneOfLingering,
   whole,
@@ -32,6 +34,10 @@ const ONE_LINE = 60
 // is still seen; a failure stays longer.
 const HOLD_MS = 1200
 const ERROR_HOLD_MS = 2500
+// How long after the permission check asks the crab waits before it shows the
+// dialog: auto mode puts the question to its classifier first, within a few
+// milliseconds, and no dialog opens for a call the classifier settles.
+const ASK_AFTER_MS = 250
 const MAX_HELD = 3
 // How long the last tool's scene stays once the tool is through before the
 // crab goes back to thinking: the model's pause between two calls is mostly
@@ -211,10 +217,19 @@ let demoStarted: number | undefined
 // Whether the demo opened the pane for its crew, and so closes it after.
 let isDemoPane = false
 let muse: Timer | undefined
-// The tool a permission dialog is open for, while one is.
+// The call a dialog is open for, by tool_use_id, while one is.
 let asking: string | undefined
-// What the last stop of the main loop left running in the background.
-let lingering: readonly Lingering[] = []
+// Shows a call's dialog a moment after the permission check asked, unless the
+// classifier took the question first or the call was let through; by
+// tool_use_id, as calls run side by side.
+const askLater = new Map<string, Timer>()
+// A task left running in the background, by the call that started it and the
+// helper whose call that was. One whose helper was resumed since ends with the
+// helper's next turn: its end is told to the helper, not to the main loop.
+type Background = Lingering & { toolUseId: string; owner?: string; isResumed?: boolean }
+// The tasks left running in the background, each from the call that started
+// it until the notification, or the call or the turn, that ends it.
+let lingering: readonly Background[] = []
 // The helpers at work, by agent id: subagents and a workflow's agents alike,
 // each from its first event until its own turn ends, during a turn and after.
 const helpers = new Map<string, Helper>()
@@ -647,8 +662,119 @@ function heardWorkflow($: EngineInterface, name: string): void {
 
 function stopTimers(): void {
   stopMusing()
+
+  for (const id of [...askLater.keys()]) {
+    stopAsking(id)
+  }
+
   rest?.cancel()
   rest = undefined
+}
+
+// The dialog of this call is shown, settled, or no longer to come.
+function stopAsking(id: string): void {
+  askLater.get(id)?.cancel()
+  askLater.delete(id)
+}
+
+// A dialog is open for the call: a question or a plan put to the person is
+// asking, any other tool's is permission. It stays until the call is let
+// through or returns.
+function ask($: EngineInterface, id: string, tool: string): void {
+  stopAsking(id)
+  asking = id
+
+  if (activityOf(tool) === 'asking' || tool === 'ExitPlanMode') {
+    show($, 'asking')
+  } else {
+    show($, 'permission', tool)
+  }
+}
+
+// What runs in the background changed: the workflows still running are those
+// listed, and between turns the crab shows what is left.
+function heardBackground($: EngineInterface): void {
+  runningWorkflows = []
+  isWorkflowAfoot = lingering.some(task => task.type === 'workflow')
+
+  for (const task of lingering) {
+    if (task.type === 'workflow' && task.name !== undefined && task.name !== '') {
+      heardWorkflow($, task.name)
+    }
+  }
+
+  void pruneHelpers($)
+
+  if (!isWorking && rest === undefined) {
+    settle($)
+  }
+}
+
+// A call left a task in the background.
+function startBackground($: EngineInterface, task: Background): void {
+  lingering = [...lingering.filter(other => other.id !== task.id), task]
+
+  if (task.type === 'workflow' && task.name !== undefined) {
+    heardWorkflow($, task.name)
+  }
+}
+
+// What a call that went through says of the background: a task it left
+// running there, or one it stopped. A helper's command that ends with the
+// helper's answer is no task of the session's.
+function heardCall(
+  $: EngineInterface,
+  call: { tool: string; toolUseId: string; owner?: string },
+  args: Readonly<Record<string, unknown>>,
+  result: unknown,
+): void {
+  const { tool, toolUseId, owner } = call
+
+  if (tool === 'TaskStop' || tool === 'KillShell') {
+    const id = [args.task_id, args.shell_id].find(value => typeof value === 'string' && value !== '')
+
+    if (typeof id === 'string') {
+      endBackground($, [id])
+    }
+
+    return
+  }
+
+  const task = lingeringOf(tool, args, result)
+  const isEndedWithAnswer =
+    typeof result === 'object' && result !== null && (result as Readonly<Record<string, unknown>>).backgroundEndsWithFinalResponse === true
+
+  if (task !== undefined && !(owner !== undefined && isEndedWithAnswer)) {
+    const name = task.type === 'workflow' ? (task.name ?? workflowNameOf(args)) : undefined
+    startBackground($, { ...task, ...(name === undefined ? {} : { name }), toolUseId, ...(owner === undefined ? {} : { owner }) })
+  }
+}
+
+// The tasks by these ids are over: by their notifications, or stopped by a
+// call. A notification names a task by its own id or by the call that started it.
+function endBackground($: EngineInterface, ids: readonly string[]): void {
+  const left = lingering.filter(task => !ids.includes(task.toolUseId) && (task.id === undefined || !ids.includes(task.id)))
+
+  if (left.length < lingering.length) {
+    lingering = left
+    heardBackground($)
+  }
+}
+
+// A helper was resumed: what it left in the background before has ended or
+// reported, which is what wakes a helper that waits on its own work.
+function resumedHelper(id: string): void {
+  lingering = lingering.map(task => (task.owner === id ? { ...task, isResumed: true } : task))
+}
+
+// A resumed helper's turn is over: the tasks it waited on are through.
+function endResumed($: EngineInterface, id: string): void {
+  const left = lingering.filter(task => task.owner !== id || task.isResumed !== true)
+
+  if (left.length < lingering.length) {
+    lingering = left
+    heardBackground($)
+  }
 }
 
 // Walks every scene in turn, so each animation can be seen without a task
@@ -1214,7 +1340,13 @@ export const register: Register = on => {
         void changeCrew($, (before, now) => amend(before, helper, member => step(member, activity, detail, now)))
       }
 
-      return next(e)
+      const ran = await next(e)
+
+      if (ran.deny === undefined && ran.isError !== true) {
+        heardCall($, { tool: e.tool, toolUseId: e.tool_use_id, owner: helper }, args, ran.result)
+      }
+
+      return ran
     }
 
     if (e.tool === 'Workflow') {
@@ -1236,10 +1368,14 @@ export const register: Register = on => {
       const ran = await next(e)
       hasFailed = ran.deny === undefined && ran.isError === true
 
+      if (ran.deny === undefined && !hasFailed) {
+        heardCall($, { tool: e.tool, toolUseId: e.tool_use_id }, args, ran.result)
+      }
+
       return ran
     } finally {
       calls.delete(e.tool_use_id)
-      const wasAsked = asking === e.tool
+      const wasAsked = asking === e.tool_use_id
 
       if (wasAsked) {
         asking = undefined
@@ -1268,21 +1404,59 @@ export const register: Register = on => {
     }
   })
 
-  // The dialog is on screen from here until the person answers; nothing says
-  // when they did, so the scene stays until the call itself returns. A
-  // subagent's dialog is not the main loop's, and a question or a plan put to
-  // the person is asking, not permission.
-  on('classic.PermissionRequest', ($, e, next) => {
-    if (e.agent_id !== undefined) {
+  // The permission check puts a call to the person, or in auto mode to its
+  // classifier first: a dialog opens only once the classifier is out of the
+  // way. A subagent's call is not the main loop's.
+  on('tool.check', async ($, e, next) => {
+    const result = await next(e)
+    const id = e.tool_use_id
+
+    if (result.decision === 'ask' && id !== undefined && calls.has(id)) {
+      stopAsking(id)
+      askLater.set(
+        id,
+        $.clock.after(ASK_AFTER_MS, () => {
+          askLater.delete(id)
+
+          if (calls.has(id)) {
+            ask($, id, e.tool)
+          }
+        }),
+      )
+    }
+
+    return result
+  })
+
+  // The classifier answers in the person's place; only when it gives no
+  // verdict is the person asked after all.
+  on('tool.judge', async ($, e, next) => {
+    if (!calls.has(e.tool_use_id)) {
       return next(e)
     }
 
-    asking = e.tool_name
+    stopAsking(e.tool_use_id)
+    const result = await next(e)
 
-    if (activityOf(e.tool_name) === 'asking' || e.tool_name === 'ExitPlanMode') {
-      show($, 'asking')
-    } else {
-      show($, 'permission', e.tool_name)
+    if (result.decision === 'ask' && calls.has(e.tool_use_id)) {
+      ask($, e.tool_use_id, e.tool)
+    }
+
+    return result
+  })
+
+  // The call was let through: whoever was asked has answered, and the crab
+  // goes back to what the call does.
+  on('tool.run', ($, e, next) => {
+    const call = calls.get(e.tool_use_id)
+
+    if (call !== undefined) {
+      stopAsking(e.tool_use_id)
+
+      if (asking === e.tool_use_id) {
+        asking = undefined
+        show($, call.activity, call.detail)
+      }
     }
 
     return next(e)
@@ -1307,33 +1481,22 @@ export const register: Register = on => {
     }
   })
 
-  // A helper is there from the moment it starts, seconds before its first call.
-  on('classic.SubagentStart', ($, e, next) => {
-    const id = e.agent_id
-    const type = e.agent_type
-    noteHelper($, id)
-    enlist($, id)
-
-    if (type !== undefined && type !== '') {
-      // Before enlist sorts it, which the crew's writes run after this.
-      void changeCrew($, before => amend(before, id, member => ({ ...member, type: member.type ?? type })))
-    }
-
-    return next(e)
-  })
-
-  // The call that starts a helper says what it is for. A workflow starts its
-  // agents the same way, under the labels it gave them; the engine lists a
-  // subagent and never a workflow's agent, which tells the two apart.
+  // The call that starts a helper says what it is for, from the moment it
+  // starts. A workflow starts its agents the same way, under the labels it
+  // gave them, and says so; the engine lists a subagent and never a
+  // workflow's agent, which tells the two apart where it does not.
   on('agent.spawn', async ($, e, next) => {
     const started = await next(e)
 
     const id = started.agentId
 
     if (id !== undefined) {
-      // A fork is not listed either, and is the model's own.
-      const listed = e.fork || !isWorkflowAfoot ? undefined : await $.agent.list().catch(() => undefined)
-      const isWorkflows = listed !== undefined && !listed.some(agent => agent.id === id)
+      resumedHelper(id)
+      // A workflow's agent says so; a fork is not listed either, and is the
+      // model's own.
+      const isWorkflowAgent = e.workflow !== undefined
+      const listed = e.fork || isWorkflowAgent || !isWorkflowAfoot ? undefined : await $.agent.list().catch(() => undefined)
+      const isWorkflows = isWorkflowAgent || (listed !== undefined && !listed.some(agent => agent.id === id))
       const about = e.description !== '' ? e.description : isWorkflows ? null : e.subagentType
       noteHelper($, id, about === null ? {} : { about })
       enlist($, id)
@@ -1358,12 +1521,15 @@ export const register: Register = on => {
 
     if (helper !== undefined) {
       dropHelper($, helper)
+      endResumed($, helper)
       const hasFailed = e.isAborted || e.reason !== 'answer'
       void changeCrew($, (before, now) => amend(before, helper, member => finish(member, hasFailed, now)))
 
       return next(e)
     }
 
+    // What the turn left running in the background is counted again at its end.
+    heardBackground($)
     stopTimers()
     isWorking = false
     calls.clear()
@@ -1428,24 +1594,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The turn may be over while a command or a helper it started runs on: the
-  // crab then keeps at it rather than resting, until the next turn begins.
-  on('classic.Stop', ($, e, next) => {
-    lingering = e.background_tasks ?? []
-    // The workflows still running are those the stop lists.
-    runningWorkflows = []
-    isWorkflowAfoot = lingering.some(task => task.type === 'workflow')
-
-    for (const task of lingering) {
-      if (task.type === 'workflow' && task.name !== undefined && task.name !== '') {
-        heardWorkflow($, task.name)
-      }
-    }
-
-    void pruneHelpers($)
-
-    if (!isWorking && rest === undefined) {
-      settle($)
+  // A background task's end comes as a notification of its own, as a turn of
+  // its own or delivered into a running one.
+  on('prompt.submit', ($, e, next) => {
+    if (e.origin?.kind === 'task-notification') {
+      endBackground($, endedTaskIds(e.text))
     }
 
     return next(e)
