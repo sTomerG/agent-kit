@@ -1036,8 +1036,17 @@ function desktopTree(
         />
       </Box>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-        <Text bold>{label}</Text>
-        {detail !== '' && detailLine(table, detail)}
+        {/* One row each, so the band keeps its height: Text has no limit on its
+            rows, and a column made narrow by the readings would wrap a long
+            command onto many rows. The prop already shows what Claude does. */}
+        <Text bold wrap="truncate-end">
+          {label}
+        </Text>
+        {detail !== '' && (
+          <Text dimColor wrap="truncate-end">
+            {detail}
+          </Text>
+        )}
       </Box>
       {row !== undefined && watch.band !== undefined && (
         <Box flexDirection="row" alignItems="center" gap={1} flexShrink={0}>
