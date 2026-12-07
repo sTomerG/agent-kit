@@ -1,4 +1,5 @@
-import type { Meter } from '../types'
+import type { ContextFormat, Meter } from '../types'
+import { tokenCount } from './crew'
 import { GREY, ORANGE, SCENE_HEIGHT } from './scenes'
 
 const RED = '#E5534B'
@@ -99,11 +100,30 @@ export function meterAlt(meter: Meter): string {
   return parts.filter(part => part !== '').join(', ')
 }
 
-// The readings in words and figures, for beside the drawing: one line for each
-// gauge that has a reading.
-export function meterLines(meter: Meter): readonly { label: string; value: string }[] {
+// The context as the readings show it. A build that gives no tokens shows the
+// percent, and one that gives no percent the tokens.
+function contextValue(meter: Meter, format: ContextFormat): string | undefined {
+  const percent = meter.context === null ? undefined : `${meter.context}%`
+  const tokens = meter.tokens === null ? undefined : tokenCount(meter.tokens)
+
+  if (format === 'percent' || tokens === undefined) {
+    return percent
+  }
+
+  if (format === 'tokens' || percent === undefined) {
+    return tokens
+  }
+
+  return meter.window === null ? `${tokens} · ${percent}` : `${tokens} / ${tokenCount(meter.window)} · ${percent}`
+}
+
+// The readings in words and figures, for beside the drawing or in its place:
+// one line for each gauge that has a reading, the context in the format chosen.
+export function meterLines(meter: Meter, format: ContextFormat = 'percent'): readonly { label: string; value: string }[] {
+  const context = contextValue(meter, format)
+
   return [
-    meter.context === null ? undefined : { label: 'Context window', value: `${meter.context}%` },
+    context === undefined ? undefined : { label: 'Context window', value: context },
     meter.fiveHour === null ? undefined : { label: '5-hour limit', value: `${meter.fiveHour}%` },
     meter.week === null ? undefined : { label: 'Weekly limit', value: `${meter.week}%` },
   ].filter(line => line !== undefined)

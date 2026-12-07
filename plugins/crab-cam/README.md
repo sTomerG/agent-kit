@@ -23,12 +23,14 @@ To get new versions, run `claude plugin update crab-cam@agent-kit`, or enable au
 | :- | :- |
 | `/crab-cam` | Hide or show the crab |
 | `/crab-cam demo` | Play every scene, three seconds each, with a sample crew in the Crab crew pane near the end |
-| `/crab-cam meter` | Hide or show the shell meter |
-| `/crab-cam details` | Show or hide the meter's readings in figures beside the shell, and what the session and the turn cost |
+| `/crab-cam meter` | Hide or show the shell meter: the shell and its pearls |
+| `/crab-cam details` | Show or hide the meter's readings in figures |
+| `/crab-cam cost` | Show or hide what the session and the turn cost |
+| `/crab-cam context percent`, `tokens` or `both` | Show the context in the readings as `42%`, `84k`, or `84k / 200k · 42%` |
 | `/crab-cam commands` | Show commands as typed, or go back to the description of what they do |
 | `/crab-cam crew` | Open or close the Crab crew pane |
 
-The choices for the crab, `meter`, `details` and `commands` stay in effect: a new session starts with the choices you made last.
+The choices for the crab, `meter`, `details`, `cost`, `context` and `commands` stay in effect: a new session starts with the choices you made last.
 
 ## Scenes
 
@@ -74,21 +76,41 @@ The shell fills as things are used:
 
 The last two units of a gauge turn red above 85%. The pearls are left out on accounts without rate-limit windows.
 
-The meter comes in two forms, and `/crab-cam meter` hides it altogether:
+The meter has three parts, and each has its own switch:
 
-| Default | With details (`/crab-cam details`) |
+- **The shell and its pearls**: on by default. `/crab-cam meter` hides or shows them.
+- **The readings in figures**: off by default. `/crab-cam details` shows or hides them.
+- **The cost**: off by default. `/crab-cam cost` shows or hides it.
+
+To keep the band narrow, turn off the shell and keep the readings.
+
+| Default | With details and cost (`/crab-cam details`, `/crab-cam cost`) |
 | :- | :- |
 | ![The meter filling up: the shell with the context window, the pearls with the rate limits](assets/demo-meter.svg) | ![The same meter with its readings in figures beside it, and the cost beside them](assets/demo-meter-details.svg) |
 
+### Context in tokens
+
+The readings show the context as a percent by default. `/crab-cam context` changes the format:
+
+| Command | Context window shows |
+| :- | :- |
+| `/crab-cam context percent` | `42%` |
+| `/crab-cam context tokens` | `84k`: the tokens of the last request |
+| `/crab-cam context both` | `84k / 200k · 42%`: the tokens, the size of the window, and the percent |
+
+`/crab-cam context` alone tells which format is on. Where Claude Code does not give the tokens, the readings show the percent.
+
 ### Cost
 
-With details on, a second table beside the readings shows the cost in US dollars, as `/cost` counts it:
+With `/crab-cam cost` on, a table shows the cost in US dollars, as `/cost` counts it:
 
 - **Session**: the whole session so far. A compaction does not reset it; `/clear` starts it again at zero.
 - **This turn**: the turn that runs now, growing with each response, subagents included. Between turns, the turn that ended last.
 - **at API prices**: on an account with rate-limit windows, a note that the figures are what the API would charge, not what your subscription costs.
 
 The figures are to the cent; a turn that cost less shows as `<$0.01`. They show from the first reading on. The cost of a subagent that runs on after its turn counts in that turn's figure.
+
+Before crab-cam 0.6.0, the cost showed with the details. If you had the details on, the cost stays on after the update.
 
 ## Crab crew pane
 

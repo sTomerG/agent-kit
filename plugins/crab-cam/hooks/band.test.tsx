@@ -80,7 +80,7 @@ test('the demo animates the terminal between turns, and stops at rest after', as
   expect([await shows(' z  '), await shows('  z '), await shows('   Z')]).toEqual(before)
 })
 
-test('details show what the session and the turn cost, the turn growing with each response', async ($, on) => {
+test('cost shows what the session and the turn cost, the turn growing with each response', async ($, on) => {
   let usd = 1
   const figures = () => ({
     startedAt: 0,
@@ -112,7 +112,7 @@ test('details show what the session and the turn cost, the turn growing with eac
 
   await $.command.run({
     command: 'crab-cam',
-    args: 'details',
+    args: 'cost',
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 120 },
   })
@@ -137,7 +137,7 @@ test('no cost shows before the first reading, nor the API note off a subscriptio
   on('session.measure', () => ({ changed: [] }))
   await $.command.run({
     command: 'crab-cam',
-    args: 'details',
+    args: 'cost',
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 120 },
   })

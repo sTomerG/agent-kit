@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Activity, Crew, CrewBand, CrewView, Meter, Scene } from '../types'
+import type { Activity, ContextFormat, Crew, CrewBand, CrewView, Meter, Scene } from '../types'
 import type { Helper, Lingering } from './activity'
 import {
   activityOf,
@@ -86,6 +86,8 @@ const isHidden = atom(HIDDEN, false)
 const frame = atom({ plugin: 'crab-cam', key: 'frame' } as const, 0)
 const meter = atom({ plugin: 'crab-cam', key: 'meter' } as const, {
   context: null,
+  tokens: null,
+  window: null,
   fiveHour: null,
   week: null,
   session: null,
@@ -95,6 +97,17 @@ const METERED = { plugin: 'crab-cam', key: 'isMetered' } as const
 const isMetered = atom(METERED, true)
 const DETAILED = { plugin: 'crab-cam', key: 'isDetailed' } as const
 const isDetailed = atom(DETAILED, false)
+const COSTED = { plugin: 'crab-cam', key: 'isCosted' } as const
+const isCosted = atom(COSTED, false)
+const FORMAT = { plugin: 'crab-cam', key: 'contextFormat' } as const
+const contextFormat = atom(FORMAT, 'percent' as ContextFormat)
+const FORMATS: readonly ContextFormat[] = ['percent', 'tokens', 'both']
+// Each format in words, with an example, for the command's answers.
+const FORMAT_WORDS: Record<ContextFormat, string> = {
+  percent: 'a percent (42%)',
+  tokens: 'tokens (84k)',
+  both: 'tokens of the window, and a percent (84k / 200k · 42%)',
+}
 // Whether a command shows as typed rather than by its description.
 const RAW = { plugin: 'crab-cam', key: 'isRaw' } as const
 const isRaw = atom(RAW, false)
@@ -110,6 +123,10 @@ const WATCH_LABEL = 'Watch crew ↗'
 // offer the pane, the time the band's drawings are drawn at, and when its
 // scene was first drawn.
 type Watch = { band: CrewBand | undefined; isOffered: boolean; now: number; since: number }
+
+// What the band shows of the meter: each part has a switch of its own, so the
+// figures can stand without the drawing. Undefined where all three are off.
+type Gauges = { meter: Meter; isDrawn: boolean; isDetailed: boolean; isCosted: boolean; format: ContextFormat }
 
 const LABELS: Record<Activity, string> = {
   idle: 'Claude is resting',
@@ -849,7 +866,7 @@ const toggled = (list: readonly string[], id: string): string[] =>
   list.includes(id) ? list.filter(one => one !== id) : [...list, id]
 
 type Measured = {
-  context: { percent?: number }
+  context: { percent?: number; tokens?: number; window?: number }
   rateLimits: readonly { kind: string; percentUsed: number }[]
   cost?: { usd: number }
 }
@@ -869,6 +886,8 @@ async function gauge($: EngineInterface, measured: Measured): Promise<void> {
   const turn = session === null ? null : turnFrom === undefined ? before.turn : Math.max(0, session - turnFrom)
   const now: Meter = {
     context: measured.context.percent ?? null,
+    tokens: measured.context.tokens ?? null,
+    window: measured.context.window ?? null,
     fiveHour: used('five_hour'),
     week: used('seven_day'),
     session,
@@ -935,8 +954,7 @@ function terminalTree(
   table: Elements['terminal'],
   shown: Scene,
   tick: number,
-  gauged: Meter | undefined,
-  detailed: boolean,
+  gauges: Gauges | undefined,
   watch: Watch,
 ) {
   const { Box, Button, Text } = table
@@ -975,10 +993,10 @@ function terminalTree(
         </Text>
         {detailLine(table, detail)}
       </Box>
-      {(watch.band !== undefined || gauged !== undefined) && (
+      {(watch.band !== undefined || gauges?.isDrawn === true) && (
         <Box flexDirection="column" flexShrink={0}>
           {crew === undefined ? <Text> </Text> : crew}
-          {gauged !== undefined && <Text color="claude">{meterRow(gauged)}</Text>}
+          {gauges?.isDrawn === true && <Text color="claude">{meterRow(gauges.meter)}</Text>}
           {watch.isOffered && (
             <Button key={WATCH} onPress={() => undefined}>
               {WATCH_LABEL}
@@ -986,8 +1004,8 @@ function terminalTree(
           )}
         </Box>
       )}
-      {gauged !== undefined && detailed && readings(table, meterLines(gauged))}
-      {gauged !== undefined && detailed && readings(table, costLines(gauged))}
+      {gauges?.isDetailed === true && readings(table, meterLines(gauges.meter, gauges.format))}
+      {gauges?.isCosted === true && readings(table, costLines(gauges.meter))}
     </Box>
   )
 }
@@ -995,8 +1013,7 @@ function terminalTree(
 function desktopTree(
   table: Elements['desktop'] | Elements['vscode'],
   shown: Scene,
-  gauged: Meter | undefined,
-  detailed: boolean,
+  gauges: Gauges | undefined,
   watch: Watch,
 ) {
   const { Box, Button, Svg, Text } = table
@@ -1037,38 +1054,49 @@ function desktopTree(
           )}
         </Box>
       )}
-      {gauged !== undefined && <Svg source={meterSvg(gauged)} alt={meterAlt(gauged)} width={meterWidth(gauged)} height={SCENE_HEIGHT} />}
-      {gauged !== undefined && detailed && readings(table, meterLines(gauged))}
-      {gauged !== undefined && detailed && readings(table, costLines(gauged))}
+      {gauges?.isDrawn === true && (
+        <Svg source={meterSvg(gauges.meter)} alt={meterAlt(gauges.meter)} width={meterWidth(gauges.meter)} height={SCENE_HEIGHT} />
+      )}
+      {gauges?.isDetailed === true && readings(table, meterLines(gauges.meter, gauges.format))}
+      {gauges?.isCosted === true && readings(table, costLines(gauges.meter))}
     </Box>
   )
 }
 
 // Keeps a switch's new value for the next sessions, and hands it back.
-async function keep($: EngineInterface, key: string, value: boolean): Promise<boolean> {
+async function keep<T>($: EngineInterface, key: string, value: T): Promise<T> {
   await $.store.set(key, value).catch(() => undefined)
 
   return value
 }
 
 // The value an earlier session kept for a switch, or undefined. A switch this
-// session set already (its version above 0) gets none, so a reload changes nothing.
-async function kept($: EngineInterface, key: string, version: number): Promise<boolean | undefined> {
+// session set already (its version above 0) gets none, so a reload changes
+// nothing; nor does a value the switch cannot take.
+async function kept<T>($: EngineInterface, key: string, version: number, isValue: (value: unknown) => value is T): Promise<T | undefined> {
   if (version > 0) {
     return undefined
   }
 
   const value = await $.store.get(key).catch(() => undefined)
 
-  return typeof value === 'boolean' ? value : undefined
+  return isValue(value) ? value : undefined
 }
+
+const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
+const isFormat = (value: unknown): value is ContextFormat => FORMATS.includes(value as ContextFormat)
 
 // $.state.get and update take each switch as written, so each has its own lines.
 async function recall($: EngineInterface): Promise<void> {
-  const hidden = await kept($, 'isHidden', (await $.state.get(HIDDEN)).version)
-  const metered = await kept($, 'isMetered', (await $.state.get(METERED)).version)
-  const detailed = await kept($, 'isDetailed', (await $.state.get(DETAILED)).version)
-  const raw = await kept($, 'isRaw', (await $.state.get(RAW)).version)
+  const hidden = await kept($, 'isHidden', (await $.state.get(HIDDEN)).version, isBoolean)
+  const metered = await kept($, 'isMetered', (await $.state.get(METERED)).version, isBoolean)
+  const detailed = await kept($, 'isDetailed', (await $.state.get(DETAILED)).version, isBoolean)
+  const costedVersion = (await $.state.get(COSTED)).version
+  // Before the cost had a switch of its own, it showed with the details: a
+  // person who kept those on keeps seeing it.
+  const costed = (await kept($, 'isCosted', costedVersion, isBoolean)) ?? (costedVersion === 0 ? (detailed ?? (await read($, isDetailed))) : undefined)
+  const format = await kept($, 'contextFormat', (await $.state.get(FORMAT)).version, isFormat)
+  const raw = await kept($, 'isRaw', (await $.state.get(RAW)).version, isBoolean)
 
   if (hidden !== undefined) {
     await update($, isHidden, () => hidden)
@@ -1082,6 +1110,14 @@ async function recall($: EngineInterface): Promise<void> {
     await update($, isDetailed, () => detailed)
   }
 
+  if (costed !== undefined) {
+    await update($, isCosted, () => costed)
+  }
+
+  if (format !== undefined) {
+    await update($, contextFormat, () => format)
+  }
+
   if (raw !== undefined) {
     await update($, isRaw, () => raw)
   }
@@ -1092,8 +1128,8 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description:
-        'Hide or show the crab; "demo" plays every scene, "meter" shows or hides the shell, "details" its readings in figures, "commands" shows commands as typed, "crew" opens or closes the Crab crew pane',
-      argumentHint: '[demo|meter|details|commands|crew]',
+        'Hide or show the crab; "demo" plays every scene, "meter" shows or hides the shell, "details" the readings in figures, "cost" what the session costs, "context percent|tokens|both" how the readings show the context, "commands" shows commands as typed, "crew" opens or closes the Crab crew pane',
+      argumentHint: '[demo|meter|details|cost|context percent|tokens|both|commands|crew]',
     })
 
     await recall($)
@@ -1158,15 +1194,36 @@ export const register: Register = on => {
     if (argument === 'details') {
       const detailed = await keep($, 'isDetailed', await update($, isDetailed, value => !value))
 
-      if (detailed) {
-        await keep($, 'isMetered', await update($, isMetered, () => true))
-      }
-
       return {
         text: detailed
-          ? 'The readings are spelled out beside the shell. /crab-cam details hides them again.'
-          : 'The readings are gone; the shell stays. /crab-cam details puts them back.',
+          ? 'The readings are spelled out in figures. /crab-cam details hides them again.'
+          : 'The readings in figures are gone. /crab-cam details puts them back.',
       }
+    }
+
+    if (argument === 'cost') {
+      const costed = await keep($, 'isCosted', await update($, isCosted, value => !value))
+
+      return {
+        text: costed
+          ? 'The band shows what the session and the turn cost. /crab-cam cost hides it again.'
+          : 'The cost is gone. /crab-cam cost puts it back.',
+      }
+    }
+
+    if (argument === 'context' || argument.startsWith('context ')) {
+      const asked = argument.slice('context'.length).trim()
+      const hint = (await read($, isDetailed)) ? '' : ' /crab-cam details shows the readings.'
+
+      if (!isFormat(asked)) {
+        return {
+          text: `The readings show the context as ${FORMAT_WORDS[await read($, contextFormat)]}. To change it, add percent, tokens or both to /crab-cam context.`,
+        }
+      }
+
+      await keep($, 'contextFormat', await update($, contextFormat, () => asked))
+
+      return { text: `The readings show the context as ${FORMAT_WORDS[asked]}.${hint}` }
     }
 
     if (argument === 'commands') {
@@ -1611,8 +1668,11 @@ export const register: Register = on => {
     }
 
     const shown = await read($, scene)
-    const gauged = (await read($, isMetered)) ? await read($, meter) : undefined
-    const detailed = await read($, isDetailed)
+    const parts = { isDrawn: await read($, isMetered), isDetailed: await read($, isDetailed), isCosted: await read($, isCosted) }
+    const gauges: Gauges | undefined =
+      parts.isDrawn || parts.isDetailed || parts.isCosted
+        ? { ...parts, meter: await read($, meter), format: await read($, contextFormat) }
+        : undefined
     // A crew at work stands beside the crab, and can be watched until its pane
     // is on screen. The band reads the crew, so that it is drawn again on every
     // tick: the desktop draws the band's drawings again whenever the pane is,
@@ -1630,12 +1690,12 @@ export const register: Register = on => {
     }
 
     if (e.surface === 'terminal') {
-      return terminalTree($.ui.resolve(e), shown, await read($, frame), gauged, detailed, watch)
+      return terminalTree($.ui.resolve(e), shown, await read($, frame), gauges, watch)
     }
 
     // VS Code draws the same tree as the desktop: it has every element it uses.
     if (e.surface === 'desktop' || e.surface === 'vscode') {
-      return desktopTree($.ui.resolve(e), shown, gauged, detailed, watch)
+      return desktopTree($.ui.resolve(e), shown, gauges, watch)
     }
 
     return next(e)

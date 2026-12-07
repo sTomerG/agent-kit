@@ -1,7 +1,8 @@
 // Writes the README's animations with the mod's own drawings, as the desktop
 // app draws them: assets/demo-scenes.svg loops through a few scenes,
 // assets/demo-meter.svg fills the meter, assets/demo-meter-details.svg does
-// the same with the readings beside it (`/crab-cam details`), and
+// the same with the readings and the cost beside it (`/crab-cam details`,
+// `/crab-cam cost`), and
 // assets/demo-pane.svg shows the Crab crew pane at work on the demo's sample
 // crew. Run: npx tsx scripts/make-demo.mts
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -107,11 +108,11 @@ function scenesDemo(): string {
 }
 
 // The meter filling up: the shell alone, as it stands by default, or with its
-// readings spelled out beside it (`/crab-cam details`).
+// readings and the cost spelled out beside it (`/crab-cam details`, `/crab-cam cost`).
 function meterDemo(detailed: boolean): string {
   const steps = READINGS.map(([context, fiveHour, week], index) => {
     const [session, turn] = COSTS[index]
-    const meter = { context, fiveHour, week, session, turn }
+    const meter = { context, tokens: null, window: null, fiveHour, week, session, turn }
     const textX = PAD + meterWidth(meter) * SCALE + 28
     const table = (x: number, width: number, rows: readonly { label: string; value: string }[]) =>
       rows
