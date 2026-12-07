@@ -1,6 +1,6 @@
 {
   "name": "crab-cam",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "A crab above the prompt acts out what Claude is doing: reading, writing code, thinking, searching and more. A shell beside it shows context and rate-limit usage, with the session's cost on request, and the Crab crew pane gives every subagent a crab of its own.",
   "author": {
     "name": "Tomer Gabay",
